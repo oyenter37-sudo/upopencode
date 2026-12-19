@@ -1,3 +1,11 @@
+# upopencode 1.5.3
+
+### Fixed
+- A Termux mirror without `glibc-repo` (for example `termux.net`) no longer
+  blocks the install: when the package is unavailable, the updater creates
+  `/etc/apt/sources.list.d/glibc.list` itself, updates `apt`, and installs
+  `glibc` and `patchelf` from the official glibc repository.
+
 # upopencode 1.5.2
 
 ### Fixed

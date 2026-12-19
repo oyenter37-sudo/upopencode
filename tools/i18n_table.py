@@ -392,7 +392,11 @@ PAIRS = [
     ("Если curl отвечает — просто запусти ещё раз (бывает кратковременный сбой).",
      "If curl works, just run it again (a brief glitch is possible)."),
 
-    # ---------- 1.5.2 fixes ----------
+    # ---------- 1.5.3 fixes ----------
+    ("# glibc нет в termux-main: он лежит в отдельном репозитории, который подключает glibc-repo",
+     "# glibc is not in termux-main: it lives in a separate repo registered by glibc-repo"),
+    ("# Некоторые зеркала (например termux.net) не содержат glibc-repo: создаём его файл источников сами.",
+     "# Some mirrors (e.g. termux.net) do not carry glibc-repo: create its sources file directly."),
     ("# $1 = url -> HTTP_BODY, HTTP_RC; при неудаче пробует IPv4",
      "# $1 = url -> HTTP_BODY, HTTP_RC; retries over IPv4 if the first try fails"),
     ("# x.y.z (необязательная v впереди)", "# x.y.z (optional leading v)"),

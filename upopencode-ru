@@ -9,7 +9,7 @@
 set -uo pipefail
 
 LANG_CODE="ru"          # сгенерированная русская сборка несёт здесь "ru"
-SELF_VERSION="1.5.2"
+SELF_VERSION="1.5.3"
 REPO="anomalyco/opencode"
 NPM_URL="https://registry.npmjs.org/@opencode%2Fcli/latest"
 NPM_DIST_TAGS="https://registry.npmjs.org/-/package/@opencode%2Fcli/dist-tags"
@@ -823,11 +823,20 @@ termux_install_packages() { # $1 = packages, $2 = 1 when glibc itself is missing
   command -v pkg >/dev/null 2>&1 || return 1
   if [ "$need_glibc" = 1 ]; then
     # glibc нет в termux-main: он лежит в отдельном репозитории, который подключает glibc-repo
+    # Некоторые зеркала (например termux.net) не содержат glibc-repo: создаём его файл источников сами.
     if [ ! -f "$glibc_list" ]; then
-      if ! pkg install -y glibc-repo; then
-        pkg update || return 1
-        pkg install -y glibc-repo || return 1
+      if ! command -v apt-cache >/dev/null 2>&1 || apt-cache show glibc-repo >/dev/null 2>&1; then
+        pkg install -y glibc-repo >/dev/null 2>&1 || true
       fi
+    fi
+    if [ ! -f "$glibc_list" ]; then
+      mkdir -p "${glibc_list%/*}" 2>/dev/null || return 1
+      {
+        printf '%s\n' '# The glibc termux repository, with cloudflare cache'
+        printf '%s\n' 'deb https://packages-cf.termux.dev/apt/termux-glibc/ glibc stable'
+        printf '%s\n' '# The glibc termux repository, without cloudflare cache'
+        printf '%s\n' '# deb https://packages.termux.dev/apt/termux-glibc/ glibc stable'
+      } > "$glibc_list" 2>/dev/null || return 1
     fi
     if ! pkg update; then
       # glibc-repo включает хост Cloudflare, а прямое официальное зеркало закомментировано:
@@ -854,10 +863,6 @@ ensure_deps() {
   if [ "$TERMUX" = 1 ]; then
     if [ ! -x "$GLIBC_LD" ]; then
       miss="$miss glibc"; pkgs="$pkgs glibc"; need_glibc=1
-      # glibc-repo нужен, чтобы пакет glibc стал доступен
-      if [ ! -f "$PREFIX/etc/apt/sources.list.d/glibc.list" ]; then
-        pkgs="$pkgs glibc-repo"
-      fi
     fi
     command -v patchelf >/dev/null 2>&1 || { miss="$miss patchelf"; pkgs="$pkgs patchelf"; }
   fi
