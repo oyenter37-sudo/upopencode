@@ -9,7 +9,7 @@
 set -uo pipefail
 
 LANG_CODE="ru"          # сгенерированная русская сборка несёт здесь "ru"
-SELF_VERSION="1.5.1"
+SELF_VERSION="1.5.2"
 REPO="anomalyco/opencode"
 NPM_URL="https://registry.npmjs.org/@opencode%2Fcli/latest"
 NPM_DIST_TAGS="https://registry.npmjs.org/-/package/@opencode%2Fcli/dist-tags"
@@ -25,21 +25,45 @@ case "$LANG_CODE" in
 esac
 PROG="$SELF_ASSET"     # заменяется на установленное имя, когда известен SELF_BIN
 
-PREFIX="${PREFIX:-/data/data/com.termux/files/usr}"
+TERMUX_PREFIX="/data/data/com.termux/files/usr"
+# Termux определяем по самому окружению, а не по наличию glibc:
+# на чистом Termux glibc ещё нет, но сборку всё равно надо ставить и патчить.
+TERMUX=0
+if [ -n "${TERMUX_VERSION:-}" ] || [ -x "${PREFIX:-$TERMUX_PREFIX}/bin/pkg" ] || [ "$(uname -o 2>/dev/null)" = "Android" ]; then
+  TERMUX=1
+fi
+if [ "$TERMUX" = 1 ]; then
+  PREFIX="${PREFIX:-$TERMUX_PREFIX}"
+else
+  PREFIX="${PREFIX:-/usr/local}"
+fi
+
 XDG_DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
 OC_DIR="$XDG_DATA_HOME/opencode2"
 REAL="$OC_DIR/opencode.real"
 LAUNCHER="$OC_DIR/opencode"
 VERSION_FILE="$OC_DIR/VERSION"
 BACKUP="$OC_DIR/opencode.real.backup"
-TMP_BASE="${TMPDIR:-$PREFIX/tmp}"
-
-# Termux определяем по самому окружению, а не по наличию glibc:
-# на чистом Termux glibc ещё нет, но сборку всё равно надо ставить и патчить.
-TERMUX=0
-if [ -n "${TERMUX_VERSION:-}" ] || [ -x "$PREFIX/bin/pkg" ] || [ "$(uname -o 2>/dev/null)" = "Android" ]; then
-  TERMUX=1
+if [ -n "${TMPDIR:-}" ]; then
+  TMP_BASE="$TMPDIR"
+elif [ "$TERMUX" = 1 ]; then
+  TMP_BASE="$PREFIX/tmp"
+else
+  TMP_BASE="/tmp"
 fi
+# Устаревший TMPDIR или свой PREFIX могут не иметь каталога tmp: берём первый доступный для записи.
+ensure_tmp_base() {
+  local c
+  for c in "$TMP_BASE" "${TMPDIR:-}" "$PREFIX/tmp" "$TERMUX_PREFIX/tmp" "${HOME:-}/.cache" /tmp; do
+    [ -n "$c" ] || continue
+    [ -d "$c" ] && [ -w "$c" ] && { TMP_BASE="$c"; return 0; }
+  done
+  for c in "$PREFIX/tmp" "${HOME:-}/.cache"; do
+    [ -n "$c" ] || continue
+    mkdir -p "$c" 2>/dev/null && [ -w "$c" ] && { TMP_BASE="$c"; return 0; }
+  done
+  return 1
+}
 
 case "$(uname -m)" in
   aarch64|arm64) ARCH="arm64"; GLIBC_LD="$PREFIX/glibc/lib/ld-linux-aarch64.so.1" ;;
@@ -47,19 +71,49 @@ case "$(uname -m)" in
   *) ARCH="" ;;
 esac
 
-if [ "$TERMUX" = 1 ]; then BIN_DIR="$PREFIX/bin"; else BIN_DIR="$HOME/.local/bin"; fi
+if [ "$TERMUX" = 1 ]; then
+  if [ -x "$PREFIX/bin/bash" ]; then
+    BASH_BIN="$PREFIX/bin/bash"
+  elif [ -x "$TERMUX_PREFIX/bin/bash" ]; then
+    BASH_BIN="$TERMUX_PREFIX/bin/bash"
+  else
+    BASH_BIN="$(command -v bash 2>/dev/null || echo "$TERMUX_PREFIX/bin/bash")"
+  fi
+else
+  BASH_BIN="/usr/bin/env bash"
+fi
+
+if [ "$TERMUX" = 1 ]; then
+  DEFAULT_BIN_DIR="$PREFIX/bin"
+elif [ "$(id -u)" = 0 ]; then
+  DEFAULT_BIN_DIR="/usr/local/bin"
+else
+  DEFAULT_BIN_DIR="$HOME/.local/bin"
+fi
 
 # где лежит этот файл — на него указывает короткое имя upoc
-SELF_BIN="$0"
-case "$SELF_BIN" in
+_self_arg="$0"
+case "$_self_arg" in
   */*) ;;
-  *) SELF_BIN="$(command -v -- "$SELF_BIN" 2>/dev/null || printf '%s' "$SELF_BIN")" ;;
+  *) _self_arg="$(command -v -- "$_self_arg" 2>/dev/null || printf '%s' "$_self_arg")" ;;
 esac
-SELF_BIN="$(readlink -f "$SELF_BIN" 2>/dev/null || printf '%s' "$SELF_BIN")"
-case "$SELF_BIN" in
-  "$BIN_DIR"/*) ;;
-  *) SELF_BIN="$BIN_DIR/$SELF_ASSET" ;;  # запуск из репозитория: ставим в BIN_DIR
+_self_resolved="$(readlink -f "$_self_arg" 2>/dev/null || printf '%s' "$_self_arg")"
+_self_dir="$(dirname "$_self_resolved")"
+_self_base="$(basename "$_self_resolved")"
+BIN_DIR="$DEFAULT_BIN_DIR"
+# копия может лежать в своём --prefix/bin или /usr/local/bin:
+# управляем тем каталогом, откуда она на самом деле запущена.
+case "$_self_base" in
+  upopencode|upopencode-en|upopencode-ru|upoc|upoc-en|upoc-ru)
+    if [ "$(basename "$_self_dir")" = "bin" ] && [ -d "$_self_dir" ]; then
+      BIN_DIR="$_self_dir"
+    fi ;;
 esac
+if [ "$_self_dir" = "$BIN_DIR" ]; then
+  SELF_BIN="$_self_resolved"
+else
+  SELF_BIN="$BIN_DIR/$SELF_ASSET"   # запуск из репозитория: ставим в BIN_DIR
+fi
 PROG="$(basename "$SELF_BIN")"
 ALIAS_DEFAULT="oc"
 ALIAS_NAME=""
@@ -175,13 +229,15 @@ BOX_W=$(( $(term_cols) - 4 ))
 [ "$BOX_W" -lt 30 ] && BOX_W=30
 
 # ---------- служебное ----------
-TMP_DIR=""; SPIN_PID=""; STEP=0; STEPS=0; LABEL=""
+TMP_DIR=""; TMP_FILE=""; SPIN_PID=""; DL_PID=""; STEP=0; STEPS=0; LABEL=""
 MOUSE_ON=0; MENU_RESULT=-1
 
 cleanup() {
   if [ -n "$SPIN_PID" ]; then kill "$SPIN_PID" 2>/dev/null; wait "$SPIN_PID" 2>/dev/null; SPIN_PID=""; fi
+  if [ -n "$DL_PID" ]; then kill "$DL_PID" 2>/dev/null; wait "$DL_PID" 2>/dev/null; DL_PID=""; fi
   if [ "$MOUSE_ON" = 1 ]; then printf '\033[?1000l\033[?1006l'; MOUSE_ON=0; fi
   [ "$TTY" = 1 ] && printf '\033[?25h'
+  [ -n "$TMP_FILE" ] && rm -f "$TMP_FILE" 2>/dev/null
   [ -n "$TMP_DIR" ] && rm -rf "$TMP_DIR"
 }
 trap cleanup EXIT
@@ -189,6 +245,7 @@ trap 'printf "\n"; exit 130' INT TERM
 
 die() {
   if [ -n "$SPIN_PID" ]; then kill "$SPIN_PID" 2>/dev/null; wait "$SPIN_PID" 2>/dev/null; SPIN_PID=""; fi
+  if [ -n "$DL_PID" ]; then kill "$DL_PID" 2>/dev/null; wait "$DL_PID" 2>/dev/null; DL_PID=""; fi
   [ "$TTY" = 1 ] && printf '\r\033[K'
   printf '%s✖%s %s\n' "$RD" "$RST" "$1" >&2
   [ -n "${2:-}" ] && printf '%s\n' "$2" >&2
@@ -209,6 +266,37 @@ fmt_size() {
 }
 
 free_kb() { df -Pk "$1" 2>/dev/null | awk 'NR==2 {print $4}'; }
+
+min_free_kb() { # наименьшее свободное место среди существующих каталогов
+  local best="" v d
+  for d in "$@"; do
+    [ -n "$d" ] && [ -d "$d" ] || continue
+    v=$(free_kb "$d")
+    case "$v" in ''|*[!0-9]*) continue ;; esac
+    if [ -z "$best" ] || [ "$v" -lt "$best" ]; then best="$v"; fi
+  done
+  printf '%s' "${best:-0}"
+}
+
+calc_free() {
+  local -a ds=("$TMP_BASE" "$OC_DIR")
+  if [ "$TERMUX" = 1 ] && [ ! -x "$GLIBC_LD" ]; then ds+=("$PREFIX"); fi
+  FREE_KB=$(min_free_kb "${ds[@]}")
+  FREE_KB=${FREE_KB:-0}
+}
+
+remote_size() { # $1 = url -> Content-Length (при неудаче пробует IPv4)
+  local n
+  n=$(curl -fsIL --connect-timeout 10 --retry 2 "$1" 2>/dev/null | tr -d '\r' \
+      | awk 'tolower($1)=="content-length:" {v=$2} END {print v}')
+  case "$n" in ''|*[!0-9]*) n=0 ;; esac
+  if [ "$n" = 0 ]; then
+    n=$(curl -4 -fsIL --connect-timeout 10 --retry 2 "$1" 2>/dev/null | tr -d '\r' \
+        | awk 'tolower($1)=="content-length:" {v=$2} END {print v}')
+    case "$n" in ''|*[!0-9]*) n=0 ;; esac
+  fi
+  printf '%s' "$n"
+}
 
 # видимая ширина строки в символах (ANSI выкидываем, UTF-8 считаем по ведущим байтам)
 vlen() {
@@ -319,28 +407,52 @@ probe_version() { # $1 = путь к бинарю/лаунчеру; печата
 
 # Заполняет глобальные CUR_VER и BROKEN (не через $(...), иначе флаг потеряется).
 installed_version() {
-  local p=""
+  local p="" v="" lv="" fv=""
   CUR_VER=""; BROKEN=0
-  if [ -x "$REAL" ]; then
-    CUR_VER=$(probe_version "$REAL")
-    [ -z "$CUR_VER" ] && BROKEN=1        # файл есть, но не запускается — переустановим
+  if [ -e "$REAL" ] || [ -L "$REAL" ]; then
+    if [ -x "$REAL" ]; then CUR_VER=$(probe_version "$REAL"); fi
+    CUR_VER="${CUR_VER#v}"
+    if [ -z "$CUR_VER" ]; then
+      # файл есть, но не запускается (или не исполняемый) — переустановим
+      if [ -f "$VERSION_FILE" ]; then CUR_VER=$(<"$VERSION_FILE"); fi
+      CUR_VER="${CUR_VER#v}"
+      BROKEN=1
+      return
+    fi
+    # настоящий бинарь работает, но лаунчер или VERSION устарели/отсутствуют
+    # значит установка работает наполовину: чиним
+    if [ -x "$LAUNCHER" ]; then lv=$(probe_version "$LAUNCHER"); lv="${lv#v}"; fi
+    if [ -f "$VERSION_FILE" ]; then fv=$(<"$VERSION_FILE"); fv="${fv#v}"; fi
+    if [ "$lv" != "$CUR_VER" ] || [ "$fv" != "$CUR_VER" ]; then BROKEN=1; fi
     return
   fi
-  if [ -f "$VERSION_FILE" ]; then CUR_VER=$(<"$VERSION_FILE"); fi
-  # OpenCode может быть установлен «сам по себе» (v1 из npm или старой установки)
-  if [ -z "$CUR_VER" ]; then
-    for p in "$(command -v opencode2 2>/dev/null || true)" "$(command -v opencode 2>/dev/null || true)"; do
-      [ -n "$p" ] || continue
-      CUR_VER=$(probe_version "$p")
-      [ -n "$CUR_VER" ] && break
-    done
+  # остался лаунчер/версия без настоящего бинаря — установка повреждена
+  if [ -e "$LAUNCHER" ] || [ -L "$LAUNCHER" ] || [ -f "$VERSION_FILE" ]; then
+    if [ -f "$VERSION_FILE" ]; then CUR_VER=$(<"$VERSION_FILE"); fi
+    CUR_VER="${CUR_VER#v}"
+    BROKEN=1
+    return
   fi
+  # OpenCode может быть установлен сам по себе: старая v1 из npm или старой установки
+  for p in "$(command -v opencode2 2>/dev/null || true)" "$(command -v opencode 2>/dev/null || true)"; do
+    [ -n "$p" ] || continue
+    v=$(probe_version "$p")
+    case "$v" in 1.*) CUR_VER="$v"; break ;; esac
+  done
   CUR_VER="${CUR_VER#v}"
 }
 
-http_get() { # $1 = url -> HTTP_BODY, HTTP_RC
+http_get() { # $1 = url -> HTTP_BODY, HTTP_RC; при неудаче пробует IPv4
   HTTP_BODY=$(curl -fsSL --connect-timeout 5 --max-time 10 --retry 1 --retry-delay 1 "$1" 2>/dev/null)
   HTTP_RC=$?
+  if [ "$HTTP_RC" != 0 ]; then
+    HTTP_BODY=$(curl -4 -fsSL --connect-timeout 5 --max-time 10 "$1" 2>/dev/null)
+    HTTP_RC=$?
+  fi
+}
+
+valid_version() { # x.y.z (необязательная v впереди)
+  printf '%s' "${1#v}" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'
 }
 
 latest_version() {
@@ -348,28 +460,33 @@ latest_version() {
   # 1) dist-tags npm — самый короткий и однозначный ответ
   http_get "$NPM_DIST_TAGS"
   v=$(printf '%s' "$HTTP_BODY" | grep -o '"latest"[[:space:]]*:[[:space:]]*"[^"]*"' | head -1 | cut -d'"' -f4)
-  case "$v" in *[!0-9.]*|'') v="" ;; esac
+  valid_version "$v" || v=""
 
   # 2) atom-лента релизов GitHub — без лимитов API
   if [ -z "$v" ] && [ "$SECONDS" -lt "$deadline" ]; then
     http_get "https://github.com/${REPO}/releases.atom"
-    v=$(printf '%s' "$HTTP_BODY" | grep -o 'releases/tag/v[0-9][0-9.]*' | sed 's#.*/v##' \
-        | grep -E '^2\.[0-9]+\.[0-9]+$' | sort -V | tail -1)
+    v=$(printf '%s' "$HTTP_BODY" | grep -oE 'releases/tag/v[0-9]+\.[0-9]+\.[0-9]+' | sed 's#.*/v##' \
+        | sort -V | tail -1)
+    valid_version "$v" || v=""
   fi
 
   # 3) GitHub API
   if [ -z "$v" ] && [ "$SECONDS" -lt "$deadline" ]; then
     http_get "$GH_API/releases?per_page=30"
-    v=$(printf '%s' "$HTTP_BODY" | grep -o '"tag_name":"v2\.[^"]*"' | cut -d'"' -f4 | sed 's/^v//' | sort -V | tail -1)
+    v=$(printf '%s' "$HTTP_BODY" \
+        | grep -oE '"tag_name"[[:space:]]*:[[:space:]]*"v?[0-9]+\.[0-9]+\.[0-9]+"' \
+        | sed -E 's/.*"v?([0-9]+\.[0-9]+\.[0-9]+)"/\1/' | sort -V | tail -1)
+    valid_version "$v" || v=""
   fi
 
-  case "$v" in *[!0-9.]*|'') v="" ;; esac
   printf '%s' "$v"
 }
 
 release_date() {
   http_get "$GH_API/releases/tags/v$1"
-  printf '%s' "$HTTP_BODY" | grep -o '"published_at":"[^"]*"' | head -1 | cut -d'"' -f4 | cut -dT -f1
+  printf '%s' "$HTTP_BODY" \
+    | grep -oE '"published_at"[[:space:]]*:[[:space:]]*"[^"]*"' \
+    | head -1 | sed -E 's/.*"([^"]*)"$/\1/' | cut -dT -f1
 }
 
 version_gt() { # $1 > $2 ?
@@ -522,13 +639,15 @@ do_clean() { # $1=1 — без второго подтверждения (выз
     printf '    %s%-46s%s %s\n' "$GY" "$(basename "$f")" "$RST" "$(fmt_size $((kb*1024)))"
     total=$((total + kb*1024))
   done
-  for f in "$TMP_BASE"/upopencode.*; do
-    [ -e "$f" ] || continue
-    [ -n "$TMP_DIR" ] && [ "$f" = "$TMP_DIR" ] && continue   # не трогаем текущий запуск
-    kb=$(du -sk "$f" 2>/dev/null | awk '{print $1}')
-    printf '    %s%-46s%s %s\n' "$GY" "$(basename "$f")" "$RST" "$(fmt_size $((kb*1024)))"
-    total=$((total + kb*1024))
-  done
+  if [ -n "$TMP_BASE" ]; then
+    for f in "$TMP_BASE"/upopencode.*; do
+      [ -e "$f" ] || continue
+      [ -n "$TMP_DIR" ] && [ "$f" = "$TMP_DIR" ] && continue   # не трогаем текущий запуск
+      kb=$(du -sk "$f" 2>/dev/null | awk '{print $1}')
+      printf '    %s%-46s%s %s\n' "$GY" "$(basename "$f")" "$RST" "$(fmt_size $((kb*1024)))"
+      total=$((total + kb*1024))
+    done
+  fi
   if [ "$total" -eq 0 ]; then
     printf '    %sнечего удалять%s\n' "$DIM" "$RST"
     return 0
@@ -540,19 +659,32 @@ do_clean() { # $1=1 — без второго подтверждения (выз
   fi
   rm -f "$BACKUP"
   rm -f "$OC_DIR"/*.bak "$OC_DIR"/*.prev 2>/dev/null
-  if [ -n "$TMP_DIR" ]; then
-    find "$TMP_BASE" -maxdepth 1 -name 'upopencode.*' ! -path "$TMP_DIR" -exec rm -rf {} + 2>/dev/null
-  else
-    rm -rf "$TMP_BASE"/upopencode.* 2>/dev/null
+  if [ -n "$TMP_BASE" ]; then
+    if [ -n "$TMP_DIR" ]; then
+      find "$TMP_BASE" -maxdepth 1 -name 'upopencode.*' ! -path "$TMP_DIR" -exec rm -rf {} + 2>/dev/null
+    else
+      rm -rf "$TMP_BASE"/upopencode.* 2>/dev/null
+    fi
   fi
   printf '  %s✔%s Освобождено ~%s\n\n' "$GR" "$RST" "$(fmt_size "$total")"
 }
 
 # ---------- загрузка с прогрессом ----------
+epoch_us() { # микросекунды; использует EPOCHREALTIME из bash 5, если есть
+  local t="${EPOCHREALTIME:-}"
+  if [ -n "$t" ]; then
+    printf '%s' "${t/./}"
+    return
+  fi
+  t=$(date +%s%6N 2>/dev/null || true)
+  case "$t" in ''|*[!0-9]*) t=$(( $(date +%s) * 1000000 )) ;; esac
+  printf '%s' "$t"
+}
+
 draw_bar() { # cur total start_us — вся строка прогресса целиком, без переносов
   local cur=$1 total=$2 start_us=$3
   local now_us elapsed_ms speed pct cols barw left right filled empty i bf="" be=""
-  now_us=${EPOCHREALTIME/./}
+  now_us=$(epoch_us)
   elapsed_ms=$(( (now_us - start_us) / 1000 )); [ "$elapsed_ms" -lt 1 ] && elapsed_ms=1
   speed=$(( cur * 1000 / elapsed_ms ))
   cols=$(term_cols)
@@ -588,25 +720,32 @@ draw_bar() { # cur total start_us — вся строка прогресса ц�
 }
 
 download_asset() { # url out
-  local url="$1" out="$2" total pid rc cur start_us last_pct=-10 pct
-  total=$(curl -fsIL --connect-timeout 10 --retry 2 "$url" 2>/dev/null | tr -d '\r' \
-          | awk 'tolower($1)=="content-length:" {v=$2} END {print v}')
-  case "$total" in ''|*[!0-9]*) total=0 ;; esac
+  local url="$1" out="$2" total pid rc cur start_us last_pct pct attempt
+  total=$(remote_size "$url")
   stop_spin            # одна строка: спиннер уступает место прогресс-бару
   : > "$out"
-  curl -fL --retry 3 --retry-delay 2 --connect-timeout 20 -sS -o "$out" "$url" 2>"${TMP_DIR}/curl.err" &
-  pid=$!
-  start_us=${EPOCHREALTIME/./}
-  while kill -0 "$pid" 2>/dev/null; do
-    cur=$(stat -c%s "$out" 2>/dev/null || echo 0)
-    if [ "$TTY" = 1 ]; then draw_bar "$cur" "$total" "$start_us"
-    elif [ "$total" -gt 0 ]; then
-      pct=$(( cur * 100 / total ))
-      if [ $((pct/10)) -ne $((last_pct/10)) ]; then last_pct=$pct; printf '      %d%% (%s)\n' "$pct" "$(fmt_size "$cur")"; fi
+  for attempt in 1 2; do
+    : > "$out"
+    last_pct=-10
+    if [ "$attempt" = 1 ]; then
+      curl -fL --retry 3 --retry-delay 2 --connect-timeout 20 -sS -o "$out" "$url" 2>"${TMP_DIR}/curl.err" &
+    else
+      curl -4 -fL --retry 3 --retry-delay 2 --connect-timeout 20 -sS -o "$out" "$url" 2>"${TMP_DIR}/curl.err" &
     fi
-    sleep 0.15
+    pid=$!; DL_PID=$pid
+    start_us=$(epoch_us)
+    while kill -0 "$pid" 2>/dev/null; do
+      cur=$(stat -c%s "$out" 2>/dev/null || echo 0)
+      if [ "$TTY" = 1 ]; then draw_bar "$cur" "$total" "$start_us"
+      elif [ "$total" -gt 0 ]; then
+        pct=$(( cur * 100 / total ))
+        if [ $((pct/10)) -ne $((last_pct/10)) ]; then last_pct=$pct; printf '      %d%% (%s)\n' "$pct" "$(fmt_size "$cur")"; fi
+      fi
+      sleep 0.15
+    done
+    wait "$pid"; rc=$?; DL_PID=""
+    [ "$rc" -eq 0 ] && break
   done
-  wait "$pid"; rc=$?
   cur=$(stat -c%s "$out" 2>/dev/null || echo 0)
   if [ "$rc" -ne 0 ]; then
     die "Не удалось скачать $url" "$(tail -3 "${TMP_DIR}/curl.err" 2>/dev/null)"
@@ -621,7 +760,7 @@ write_launcher() {
   mkdir -p "$OC_DIR"
   {
     if [ "$TERMUX" = 1 ]; then
-      printf '#!%s/bin/bash\n' "$PREFIX"
+      printf '#!%s\n' "$BASH_BIN"
     else
       printf '#!/usr/bin/env bash\n'
     fi
@@ -638,10 +777,14 @@ write_launcher() {
 link_commands() {
   local name path v1 v
   v1="$BIN_DIR/opencode-v1"
+  FOREIGN_LEFT=0
   for name in opencode2 opencode oc; do
     path="$BIN_DIR/$name"
+    if [ "$name" = "oc" ] && { [ -e "$path" ] || [ -L "$path" ]; }; then
+      is_launch_alias "$path" || continue   # никогда не перезаписываем чужую команду oc
+    fi
     if [ -L "$path" ]; then
-      if [ "$(readlink -f "$path")" != "$LAUNCHER" ]; then
+      if ! is_launch_alias "$path"; then
         # чужой симлинк (например, v1 из npm): сохраняем доступ к нему как opencode-v1
         if [ "$name" = "opencode" ] && [ ! -e "$v1" ] && [ ! -L "$v1" ]; then
           mv "$path" "$v1" 2>/dev/null || true
@@ -658,47 +801,130 @@ link_commands() {
             else
               rm -f "$path"
             fi
-            ln -s "$LAUNCHER" "$path" && printf '  %s↳%s opencode теперь запускает v2\n' "$GY" "$RST"
+            ln -sfn "$LAUNCHER" "$path" && printf '  %s↳%s opencode теперь запускает v2\n' "$GY" "$RST"
             ;;
           *)
             printf '  %s!%s %s уже существует и не ссылка — оставил как есть\n' "$YL" "$RST" "$path"
+            # посторонний обычный файл не трогаем; старый v2 — это проблема
+            case "$v" in 2.*) ;; *) FOREIGN_LEFT=1 ;; esac
             ;;
         esac
+      elif [ "$name" = "opencode2" ]; then
+        printf '  %s!%s %s уже существует и не ссылка — оставил как есть\n' "$YL" "$RST" "$path"
       fi
     else
-      ln -s "$LAUNCHER" "$path" 2>/dev/null || true
+      ln -sfn "$LAUNCHER" "$path" 2>/dev/null || true
     fi
   done
 }
 
+termux_install_packages() { # $1 = packages, $2 = 1 when glibc itself is missing
+  local pkgs="$1" need_glibc="${2:-0}" glibc_list="$PREFIX/etc/apt/sources.list.d/glibc.list"
+  command -v pkg >/dev/null 2>&1 || return 1
+  if [ "$need_glibc" = 1 ]; then
+    # glibc нет в termux-main: он лежит в отдельном репозитории, который подключает glibc-repo
+    if [ ! -f "$glibc_list" ]; then
+      if ! pkg install -y glibc-repo; then
+        pkg update || return 1
+        pkg install -y glibc-repo || return 1
+      fi
+    fi
+    if ! pkg update; then
+      # glibc-repo включает хост Cloudflare, а прямое официальное зеркало закомментировано:
+      # переключаемся на него один раз, если apt update не прошёл
+      if [ -f "$glibc_list" ] && \
+         grep -Eq '^[[:space:]]*deb[[:space:]]+https://packages-cf\.termux\.dev/apt/termux-glibc' "$glibc_list" 2>/dev/null; then
+        sed -i 's|^\([[:space:]]*deb[[:space:]]\+\)https://packages-cf\.termux\.dev/|\1https://packages.termux.dev/|' \
+          "$glibc_list" 2>/dev/null || true
+        pkg update || return 1
+      else
+        return 1
+      fi
+    fi
+  fi
+  # --no-install-recommends не даёт glibc притащить весь набор glibc-runner
+  pkg install -y --no-install-recommends $pkgs
+}
+
 ensure_deps() {
-  local miss="" pkgs="" c p
+  local miss="" pkgs="" c p need_glibc=0 hint
   for c in curl tar sha256sum; do
     command -v "$c" >/dev/null 2>&1 || { miss="$miss $c"; [ "$c" = "sha256sum" ] && p=coreutils || p=$c; pkgs="$pkgs $p"; }
   done
   if [ "$TERMUX" = 1 ]; then
-    [ -x "$GLIBC_LD" ] || { miss="$miss glibc"; pkgs="$pkgs glibc"; }
+    if [ ! -x "$GLIBC_LD" ]; then
+      miss="$miss glibc"; pkgs="$pkgs glibc"; need_glibc=1
+      # glibc-repo нужен, чтобы пакет glibc стал доступен
+      if [ ! -f "$PREFIX/etc/apt/sources.list.d/glibc.list" ]; then
+        pkgs="$pkgs glibc-repo"
+      fi
+    fi
     command -v patchelf >/dev/null 2>&1 || { miss="$miss patchelf"; pkgs="$pkgs patchelf"; }
   fi
   [ -z "$miss" ] && return 0
   pkgs=$(printf '%s\n' $pkgs | awk '!seen[$0]++' | tr '\n' ' ')
   pkgs=${pkgs% }
-  if [ "$TTY" != 1 ] || [ "$ASSUME_YES" = 1 ]; then
-    die "Не хватает:${miss}." "Установи: pkg install -y $pkgs"
+  if [ "$TERMUX" = 1 ]; then hint="pkg install -y $pkgs"; else hint="через свой пакетный менеджер: $pkgs"; fi
+  if [ "$TTY" != 1 ] && [ "$ASSUME_YES" != 1 ]; then
+    die "Не хватает:${miss}." "Установи: $hint"
   fi
-  menu_select "Не хватает:${miss}" \
-    "Установить ($pkgs)" \
-    "Отмена"
-  [ "$MENU_RESULT" = 0 ] || die "Отменено: без этих пакетов установка не пройдёт."
-  command -v pkg >/dev/null 2>&1 || die "pkg не найден — установи вручную: $pkgs"
-  pkg install -y $pkgs || die "pkg install завершился с ошибкой."
-  # после установки один раз обновляем пути
+  if [ "$TTY" = 1 ] && [ "$ASSUME_YES" != 1 ]; then
+    menu_select "Не хватает:${miss}" \
+      "Установить ($pkgs)" \
+      "Отмена"
+    [ "$MENU_RESULT" = 0 ] || die "Отменено: без этих пакетов установка не пройдёт."
+  fi
+  if [ "$TERMUX" != 1 ] || ! command -v pkg >/dev/null 2>&1; then
+    die "Не хватает:${miss}." "Установи: $hint"
+  fi
+  [ "$TTY" = 1 ] && printf '\033[?25h'
+  printf '  %s%s%s %s\n' "$BOLD" "Устанавливаю" "$RST" "$pkgs"
+  termux_install_packages "$pkgs" "$need_glibc" \
+    || die "pkg install завершился с ошибкой." "Проверь сеть/зеркало: pkg update, termux-change-repo; затем запусти $PROG снова."
+  [ "$TTY" = 1 ] && printf '\033[?25l'
+  # обновляем пути и один раз перепроверяем после установки
   hash -r 2>/dev/null || true
+  miss=""
+  for c in curl tar sha256sum; do command -v "$c" >/dev/null 2>&1 || miss="$miss $c"; done
+  if [ "$TERMUX" = 1 ]; then
+    [ -x "$GLIBC_LD" ] || miss="$miss glibc"
+    command -v patchelf >/dev/null 2>&1 || miss="$miss patchelf"
+  fi
+  [ -z "$miss" ] || die "Не хватает:${miss}." "Установи: $hint"
+}
+
+ensure_curl() { # curl is needed before the version lookup; offer to install it on Termux
+  command -v curl >/dev/null 2>&1 && return 0
+  if [ "$TERMUX" = 1 ] && command -v pkg >/dev/null 2>&1; then
+    if [ "$TTY" != 1 ] && [ "$ASSUME_YES" != 1 ]; then
+      die "нужен curl." "Установи: pkg install -y curl"
+    fi
+    if [ "$TTY" = 1 ] && [ "$ASSUME_YES" != 1 ]; then
+      menu_select "нужен curl." \
+        "Установить (curl)" \
+        "Отмена"
+      [ "$MENU_RESULT" = 0 ] || die "Отменено: без этих пакетов установка не пройдёт."
+    fi
+    [ "$TTY" = 1 ] && printf '\033[?25h'
+    printf '  %s%s%s %s\n' "$BOLD" "Устанавливаю" "$RST" "curl"
+    termux_install_packages "curl" 0 \
+      || die "pkg install завершился с ошибкой." "Проверь сеть/зеркало: pkg update, termux-change-repo; затем запусти $PROG снова."
+    [ "$TTY" = 1 ] && printf '\033[?25l'
+    hash -r 2>/dev/null || true
+  fi
+  if ! command -v curl >/dev/null 2>&1; then
+    if [ "$TERMUX" = 1 ]; then
+      die "нужен curl." "Установи: pkg install -y curl"
+    else
+      die "нужен curl." "Установи curl через свой пакетный менеджер."
+    fi
+  fi
 }
 
 install_new() { # $1 = путь к готовому бинарю, $2 = версия
-  local new="$1" ver="$2" old_size=0 keep_backup=0
-  mkdir -p "$OC_DIR" 2>/dev/null || true
+  local new="$1" ver="$2" old_size=0 keep_backup=0 stage got
+  BACKUP_MADE=0
+  mkdir -p "$OC_DIR" 2>/dev/null || die "Не удалось создать $OC_DIR"
 
   if [ -e "$REAL" ]; then
     case "$BACKUP_MODE" in
@@ -709,6 +935,7 @@ install_new() { # $1 = путь к готовому бинарю, $2 = верс�
           keep_backup=0
         else
         old_size=$(stat -c%s "$REAL" 2>/dev/null || echo 0)
+        case "$old_size" in ''|*[!0-9]*) old_size=0 ;; esac
         menu_select "Оставить бэкап текущей версии?" \
           "Нет — не занимать место" \
           "Да — копия $(fmt_size "$old_size")"
@@ -719,15 +946,29 @@ install_new() { # $1 = путь к готовому бинарю, $2 = верс�
     esac
   fi
 
-  if [ -e "$REAL" ]; then ln -f "$REAL" "$OC_DIR/.rollback" 2>/dev/null || cp -f "$REAL" "$OC_DIR/.rollback"; fi
-  mv -f "$new" "$REAL" || die "Не удалось заменить $REAL"
-  chmod 700 "$REAL"
-
-  local got
-  got=$(env -u LD_PRELOAD "$REAL" --version 2>/dev/null | awk 'NR==1 {print $2}')
-  got="${got#v}"
+  # ставим рядом с REAL, чтобы финальная замена была атомарным переименованием
+  stage="$OC_DIR/.opencode.new.$$"
+  rm -f "$stage"
+  mv -f "$new" "$stage" 2>/dev/null || cp -f "$new" "$stage" || { rm -f "$stage"; die "Не удалось подготовить новый бинарь в $OC_DIR"; }
+  chmod 700 "$stage" 2>/dev/null || true
+  got=$(probe_version "$stage")
   if [ "$got" != "$ver" ]; then
-    if [ -e "$OC_DIR/.rollback" ]; then mv -f "$OC_DIR/.rollback" "$REAL"; fi
+    rm -f "$stage"
+    die "Новая версия не запустилась (получено: ${got:-ошибка}); старая возвращена."
+  fi
+
+  if [ -e "$REAL" ]; then
+    rm -f "$OC_DIR/.rollback"
+    ln -f "$REAL" "$OC_DIR/.rollback" 2>/dev/null || cp -f "$REAL" "$OC_DIR/.rollback" \
+      || { rm -f "$stage"; die "Не удалось заменить $REAL"; }
+  fi
+  mv -f "$stage" "$REAL" || { rm -f "$stage"; die "Не удалось заменить $REAL"; }
+  chmod 700 "$REAL" 2>/dev/null || true
+
+  got=$(probe_version "$REAL")
+  if [ "$got" != "$ver" ]; then
+    if [ -e "$OC_DIR/.rollback" ]; then mv -f "$OC_DIR/.rollback" "$REAL"; else rm -f "$REAL"; fi
+    rm -f "$stage"
     die "Новая версия не запустилась (получено: ${got:-ошибка}); старая возвращена."
   fi
 
@@ -737,7 +978,10 @@ install_new() { # $1 = путь к готовому бинарю, $2 = верс�
   else
     rm -f "$OC_DIR/.rollback"
   fi
-  printf '%s' "$ver" > "$VERSION_FILE"
+  if ! { printf '%s' "$ver" > "$VERSION_FILE.tmp" && mv -f "$VERSION_FILE.tmp" "$VERSION_FILE"; }; then
+    rm -f "$VERSION_FILE.tmp"
+    die "Не удалось записать $VERSION_FILE"
+  fi
   write_launcher
   link_commands
 }
@@ -757,9 +1001,16 @@ oc_version() {
 }
 
 is_launch_alias() { # $1 = путь; успех, если это симлинк на лаунчер OpenCode
+  local target
   [ -L "$1" ] || return 1
-  [ -n "$(readlink -f "$1" 2>/dev/null)" ] || return 1
-  [ "$(readlink -f "$1" 2>/dev/null)" = "$(readlink -f "$LAUNCHER" 2>/dev/null)" ]
+  target=$(readlink "$1" 2>/dev/null || true)
+  [ -n "$target" ] || return 1
+  case "$target" in
+    /*) ;;
+    *) target="$(dirname "$1")/$target" ;;
+  esac
+  target=$(readlink -f "$target" 2>/dev/null || printf '%s' "$target")
+  [ "$target" = "$(readlink -f "$LAUNCHER" 2>/dev/null || printf '%s' "$LAUNCHER")" ]
 }
 
 alias_list() { # имена всех симлинков на лаунчер, по одному в строке
@@ -857,9 +1108,10 @@ EOF
 
 # ---------- самообновление апдейтера ----------
 self_update() {
-  local url="$RAW_BASE/$SELF_ASSET" tmp ver
+  local url="$RAW_BASE/$SELF_ASSET" tmp ver stage
   printf '\n  %s⬢%s  %supopencode%s · self-update\n\n' "$MG" "$RST" "$BOLD" "$RST"
   STEP=0; STEPS=2
+  ensure_curl
 
   step_start "Проверяю версию апдейтера"
   http_get "$url"
@@ -871,6 +1123,7 @@ self_update() {
   case "$ver" in
     ''|*[!0-9.]*) step_fail "не похоже на upopencode"; die "Ответ с GitHub не похож на скрипт апдейтера." ;;
   esac
+  valid_version "$ver" || { step_fail "не похоже на upopencode"; die "Ответ с GitHub не похож на скрипт апдейтера."; }
   step_ok "v$ver"
 
   if ! version_gt "$ver" "$SELF_VERSION" && [ "$FORCE" = 0 ]; then
@@ -880,14 +1133,29 @@ self_update() {
 
   step_start "Устанавливаю v$ver"
   tmp=$(mktemp "$TMP_BASE/upopencode.self.XXXXXX" 2>/dev/null) || die "Нет места для временного файла в $TMP_BASE"
-  printf '%s\n' "$HTTP_BODY" > "$tmp" || { rm -f "$tmp"; die "Не удалось записать $tmp"; }
+  TMP_FILE="$tmp"
+  printf '%s\n' "$HTTP_BODY" > "$tmp" || die "Не удалось записать $tmp"
   if [ "$TERMUX" = 1 ]; then            # Termux: путь к bash без /usr/bin/env
-    sed -i "1s|.*|#!$PREFIX/bin/bash|" "$tmp"
+    sed -i "1s|.*|#!$BASH_BIN|" "$tmp"
+  fi
+  if ! head -n1 "$tmp" | grep -q '^#!' \
+     || ! grep -q "^LANG_CODE=\"$LANG_CODE\"" "$tmp" \
+     || ! bash -n "$tmp" 2>/dev/null; then
+    step_fail "не похоже на upopencode"
+    die "Ответ с GitHub не похож на скрипт апдейтера."
   fi
   chmod 755 "$tmp"
   [ -d "$BIN_DIR" ] || mkdir -p "$BIN_DIR" 2>/dev/null
-  install -m 755 "$tmp" "$SELF_BIN" || { rm -f "$tmp"; die "Не удалось записать $SELF_BIN (нет прав?)"; }
-  rm -f "$tmp"
+  stage="$BIN_DIR/.${SELF_BIN##*/}.new.$$"
+  if ! install -m 755 "$tmp" "$stage"; then
+    rm -f "$stage"
+    die "Не удалось записать $SELF_BIN (нет прав?)"
+  fi
+  if ! mv -f "$stage" "$SELF_BIN"; then
+    rm -f "$stage"
+    die "Не удалось записать $SELF_BIN (нет прав?)"
+  fi
+  rm -f "$tmp"; TMP_FILE=""
   ln -sfn "$BIN_DIR/upopencode" "$BIN_DIR/upoc" 2>/dev/null || true
   if [ -e "$BIN_DIR/upopencode-en" ]; then
     ln -sfn "$BIN_DIR/upopencode-en" "$BIN_DIR/upoc-en" 2>/dev/null || true
@@ -912,7 +1180,7 @@ remove_aliases() { # $1 = all | keep-service; удаляет симлинки, �
       opencode|opencode2) [ "${1:-all}" = "all" ] || continue ;;
     esac
     p="$BIN_DIR/$n"
-    if [ -L "$p" ] && [ "$(readlink -f "$p" 2>/dev/null)" = "$(readlink -f "$LAUNCHER" 2>/dev/null)" ]; then
+    if is_launch_alias "$p"; then
       rm -f "$p" && printf '  %s✔%s удалено: %s\n' "$GR" "$RST" "$n"
     fi
   done <<EOF
@@ -947,7 +1215,7 @@ uninstall_updater() { # удалить только upopencode, OpenCode не т
     fi
   done
   # брошенные временные каталоги
-  rm -rf "$TMP_BASE"/upopencode.* 2>/dev/null
+  [ -n "$TMP_BASE" ] && rm -rf "$TMP_BASE"/upopencode.* 2>/dev/null
 
   printf '\n'
   box_top "Удалено"
@@ -988,6 +1256,8 @@ uninstall_opencode() { # удалить OpenCode v2, upopencode оставить
 }
 
 # ---------- главный поток ----------
+ensure_tmp_base || true
+
 if [ "$SELF_UPDATE" = 1 ]; then
   self_update
   exit 0
@@ -1021,19 +1291,23 @@ if [ "$DO_CLEAN" = 1 ]; then
   [ "$CHECK" = 0 ] && [ "$DRYRUN" = 0 ] && exit 0
 fi
 
+ensure_curl
+
 [ "$TTY" = 1 ] && STEPS=7 || STEPS=7
 [ "$CHECK" = 1 ] && STEPS=2
 
 # подчищаем брошенные каталоги прошлых запусков (старше часа)
-for _d in "$TMP_BASE"/upopencode.*; do
-  [ -d "$_d" ] || continue
-  [ -n "$(find "$_d" -maxdepth 0 -mmin +60 2>/dev/null)" ] && rm -rf "$_d" 2>/dev/null
-done
+if [ -n "$TMP_BASE" ]; then
+  for _d in "$TMP_BASE"/upopencode.*; do
+    [ -d "$_d" ] || continue
+    [ -n "$(find "$_d" -maxdepth 0 -mmin +60 2>/dev/null)" ] && rm -rf "$_d" 2>/dev/null
+  done
+fi
 unset _d
 
 [ "$TTY" = 1 ] && printf '\033[?25l'
 TMP_DIR=$(mktemp -d "$TMP_BASE/upopencode.XXXXXX" 2>/dev/null) || die "Не удалось создать временный каталог в $TMP_BASE"
-mkdir -p "$OC_DIR" 2>/dev/null || true
+mkdir -p "$OC_DIR" 2>/dev/null || die "Не удалось создать $OC_DIR"
 
 step_start "Читаю установленную версию"
 installed_version
@@ -1104,22 +1378,23 @@ fi
 R_DATE=$(release_date "$LATEST_VER" 2>/dev/null)
 ASSET_URL="https://github.com/${REPO}/releases/download/v${LATEST_VER}/${ASSET}"
 
-ASSET_BYTES=$(curl -fsIL --connect-timeout 10 --retry 2 "$ASSET_URL" 2>/dev/null | tr -d '\r' \
-              | awk 'tolower($1)=="content-length:" {v=$2} END {print v}')
-case "$ASSET_BYTES" in ''|*[!0-9]*) ASSET_BYTES=0 ;; esac
+ASSET_BYTES=$(remote_size "$ASSET_URL")
 if [ "$ASSET_BYTES" = 0 ]; then
   die "В релизе v$LATEST_VER нет файла $ASSET" "Проверь https://github.com/${REPO}/releases/tag/v${LATEST_VER}"
 fi
 
-FREE_KB=$(free_kb "$OC_DIR"); FREE_KB=${FREE_KB:-0}
-if [ "$TERMUX" = 1 ]; then
-  # пик: архив + распакованный бинарь, затем новый + старый (архив уже удалён)
-  NEED_KB=$(( ASSET_BYTES/1024 * 45 / 10 + 30720 ))
-  # на чистом Termux glibc ещё нет — pkg install тоже займёт место
-  [ -x "$GLIBC_LD" ] || NEED_KB=$(( NEED_KB + 153600 ))
-else
-  NEED_KB=$(( ASSET_BYTES/1024 * 3 + 20480 ))
+calc_free
+OLD_BYTES=0
+if [ -e "$REAL" ]; then
+  OLD_BYTES=$(stat -Lc%s "$REAL" 2>/dev/null || echo 0)
+  case "$OLD_BYTES" in ''|*[!0-9]*) OLD_BYTES=0 ;; esac
 fi
+ASSET_KB=$(( ASSET_BYTES / 1024 ))
+# извлечённый бинарь ~2.1× архива; берём 2.3× с запасом
+BIN_EST_KB=$(( ASSET_KB * 23 / 10 ))
+# пик: старый бинарь + архив + распакованный бинарь, плюс glibc на чистом Termux
+NEED_KB=$(( ASSET_KB + BIN_EST_KB + OLD_BYTES / 1024 ))
+[ "$TERMUX" = 1 ] && [ ! -x "$GLIBC_LD" ] && NEED_KB=$(( NEED_KB + 153600 ))
 
 space_box() {
   local vline date_sfx=""
@@ -1161,7 +1436,7 @@ if [ "$FREE_KB" -lt "$NEED_KB" ]; then
       "Нет, выйти"
     if [ "$MENU_RESULT" = 0 ]; then
       do_clean 1
-      FREE_KB=$(free_kb "$OC_DIR"); FREE_KB=${FREE_KB:-0}
+      calc_free
       space_box
     else
       printf '  %sОтменено%s\n\n' "$DIM" "$RST"
@@ -1201,6 +1476,8 @@ step_ok "$(fmt_size "${DOWNLOADED_BYTES:-0}")"
 step_start "Проверяю SHA-256"
 curl -fsSL --connect-timeout 10 --retry 2 -o "$TMP_DIR/SHA256SUMS" \
   "https://github.com/${REPO}/releases/download/v${LATEST_VER}/SHA256SUMS" 2>/dev/null \
+  || curl -4 -fsSL --connect-timeout 10 --retry 2 -o "$TMP_DIR/SHA256SUMS" \
+  "https://github.com/${REPO}/releases/download/v${LATEST_VER}/SHA256SUMS" 2>/dev/null \
   || { step_fail "SHA256SUMS не скачался"; die "Релиз неполный: нет SHA256SUMS"; }
 EXPECTED=$(awk -v f="$ASSET" '$2==f {print $1}' "$TMP_DIR/SHA256SUMS")
 [ -n "$EXPECTED" ] || { step_fail "нет хэша для $ASSET"; die "В SHA256SUMS нет $ASSET"; }
@@ -1220,7 +1497,7 @@ if [ "$TERMUX" = 1 ]; then
 fi
 NEW_RUN=$(probe_version "$TMP_DIR/x/opencode")
 [ "$NEW_RUN" = "$LATEST_VER" ] || { step_fail "не запускается"; die "Скачанный бинарь не запустился (версия: ${NEW_RUN:-ошибка})."; }
-# архив больше не нужен: освобождаем ~112 МБ до замены старого бинаря
+# архив больше не нужен: освобождаем его место до замены старого бинаря
 rm -f "$TMP_DIR/$ASSET" "$TMP_DIR/SHA256SUMS"
 step_ok "v$NEW_RUN"
 
@@ -1233,9 +1510,10 @@ step_start "Проверяю команды"
 CMDS_OK=1
 for c in opencode2 opencode; do
   p="$BIN_DIR/$c"
-  [ -e "$p" ] || [ -L "$p" ] || continue
+  if [ "$c" = "opencode" ] && [ "${FOREIGN_LEFT:-0}" = 1 ]; then continue; fi
+  if [ ! -e "$p" ] && [ ! -L "$p" ]; then CMDS_OK=0; break; fi
   v=$(probe_version "$p")
-  [ "$v" = "$LATEST_VER" ] || CMDS_OK=0
+  [ "$v" = "$LATEST_VER" ] || { CMDS_OK=0; break; }
 done
 [ "$CMDS_OK" = 1 ] || { step_fail "команды не отвечают"; die "Обновление установлено, но команды не запускаются. Проверь $LAUNCHER"; }
 step_ok "opencode2, opencode"

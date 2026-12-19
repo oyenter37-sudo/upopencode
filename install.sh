@@ -14,6 +14,8 @@ RAW="https://raw.githubusercontent.com/${REPO}/${REF}"
 WANT="both"          # both | en | ru
 WANT_SET=0           # 1 when --en/--ru/--both was passed
 SRC_DIR="${UPOPENCODE_SRC:-}"   # for tests: install from a local checkout
+ORIG_PREFIX="${PREFIX:-}"
+CUSTOM_PREFIX=""
 
 RST=''; BOLD=''; DIM=''; GR=''; RD=''; YL=''; CY=''
 if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
@@ -49,7 +51,7 @@ while [ $# -gt 0 ]; do
     --en)     WANT="en";   WANT_SET=1 ;;
     --ru)     WANT="ru";   WANT_SET=1 ;;
     --both)   WANT="both"; WANT_SET=1 ;;
-    --prefix) [ $# -ge 2 ] || die "--prefix needs a directory"; PREFIX="$2"; shift ;;
+    --prefix) [ $# -ge 2 ] && [ -n "$2" ] || die "--prefix needs a directory"; CUSTOM_PREFIX="$2"; shift ;;
     --ref)    [ $# -ge 2 ] || die "--ref needs a value"; REF="$2"; RAW="https://raw.githubusercontent.com/${REPO}/${REF}"; shift ;;
     -h|--help) usage; exit 0 ;;
     *) die "Unknown option: $1" "Run with --help" ;;
@@ -58,10 +60,23 @@ while [ $# -gt 0 ]; do
 done
 
 # ---------- where to install ----------
-if [ -n "${PREFIX:-}" ] && [ -d "$PREFIX" ]; then
-  BIN="$PREFIX/bin"
-elif [ -d /data/data/com.termux/files/usr ] && [ -w /data/data/com.termux/files/usr/bin ]; then
-  BIN="/data/data/com.termux/files/usr/bin"
+TERMUX_PREFIX="/data/data/com.termux/files/usr"
+TERMUX=0
+if [ -n "${TERMUX_VERSION:-}" ] || [ -x "$TERMUX_PREFIX/bin/pkg" ] \
+   || [ -d "$TERMUX_PREFIX" ] || [ "$(uname -o 2>/dev/null)" = "Android" ]; then
+  TERMUX=1
+fi
+
+if [ -n "$CUSTOM_PREFIX" ]; then
+  case "$CUSTOM_PREFIX" in
+    /*) install_prefix="$CUSTOM_PREFIX" ;;
+    *)  install_prefix="$PWD/$CUSTOM_PREFIX" ;;
+  esac
+  BIN="$install_prefix/bin"
+elif [ "$TERMUX" = 1 ]; then
+  BIN="${ORIG_PREFIX:-$TERMUX_PREFIX}/bin"
+elif [ -n "$ORIG_PREFIX" ]; then
+  BIN="$ORIG_PREFIX/bin"
 elif [ "$(id -u)" = 0 ]; then
   BIN="/usr/local/bin"
 else
@@ -69,8 +84,30 @@ else
 fi
 mkdir -p "$BIN" 2>/dev/null || die "Cannot create $BIN" "Try: --prefix \$HOME/.local"
 
-TERMUX=0
-[ -d /data/data/com.termux/files/usr ] && TERMUX=1
+# use the actual bash path for Termux shebangs and the self-check
+if [ "$TERMUX" = 1 ]; then
+  if [ -x "$TERMUX_PREFIX/bin/bash" ]; then
+    SHELL_BIN="$TERMUX_PREFIX/bin/bash"
+  elif [ -n "${BASH:-}" ] && [ -x "$BASH" ]; then
+    SHELL_BIN="$BASH"
+  else
+    SHELL_BIN="$(command -v bash 2>/dev/null || echo "$TERMUX_PREFIX/bin/bash")"
+  fi
+else
+  SHELL_BIN="${BASH:-$(command -v bash 2>/dev/null || true)}"
+fi
+
+# a writable temp dir: TMPDIR may be unset/stale, and /tmp is absent on Termux
+TMP_BASE="${TMPDIR:-}"
+for _t in "$TMP_BASE" "${install_prefix:-}/tmp" "${ORIG_PREFIX:-}/tmp" "$TERMUX_PREFIX/tmp" "${HOME:-}/.cache" /tmp; do
+  [ -n "$_t" ] || continue
+  if [ -d "$_t" ] && [ -w "$_t" ]; then TMP_BASE="$_t"; break; fi
+done
+unset _t install_prefix
+if [ -z "${TMP_BASE:-}" ] || [ ! -d "$TMP_BASE" ] || [ ! -w "$TMP_BASE" ]; then
+  TMP_BASE="${HOME:-/tmp}/.cache"
+  mkdir -p "$TMP_BASE" 2>/dev/null || die "No temp dir" "Set TMPDIR"
+fi
 
 say ""
 say "  ${CY}⬢${RST}  ${BOLD}upopencode${RST} installer"
@@ -157,23 +194,39 @@ fetch() { # $1 = file name, $2 = destination
     cp "$SRC_DIR/$1" "$2"
   else
     curl -fsSL --connect-timeout 10 --max-time 60 --retry 2 --retry-delay 1 \
+      "${RAW}/$1" -o "$2" 2>/dev/null \
+      || curl -4 -fsSL --connect-timeout 10 --max-time 60 --retry 2 --retry-delay 1 \
       "${RAW}/$1" -o "$2" 2>/dev/null
   fi
 }
 
 install_one() { # $1 = en | ru (repo file), $2 = installed file name
-  local src target tmp
+  local src target tmp stage
   case "$1" in
     en) src="upopencode" ;;
     ru) src="upopencode-ru" ;;
   esac
   target="${2:-$src}"
-  tmp=$(mktemp "${TMPDIR:-/tmp}/upopencode.XXXXXX" 2>/dev/null) || die "No temp dir" "Set TMPDIR"
+  tmp=$(mktemp "$TMP_BASE/upopencode.XXXXXX" 2>/dev/null) || die "No temp dir" "Set TMPDIR"
+  stage="$BIN/.$target.new.$$"
   fetch "$src" "$tmp" || { rm -f "$tmp"; die "Download failed: ${RAW}/${src}" "Check your network and the ref (--ref)."; }
   grep -q '^SELF_VERSION=' "$tmp" 2>/dev/null || { rm -f "$tmp"; die "${src} is not an upopencode script."; }
-  [ "$TERMUX" = 1 ] && sed -i "1s|.*|#!/data/data/com.termux/files/usr/bin/bash|" "$tmp"
+  if [ "$TERMUX" = 1 ]; then
+    sed -i "1s|.*|#!$SHELL_BIN|" "$tmp"
+  fi
+  if [ -n "$SHELL_BIN" ] && ! "$SHELL_BIN" -n "$tmp" 2>/dev/null; then
+    rm -f "$tmp"
+    die "${src} failed the syntax check."
+  fi
   chmod 755 "$tmp"
-  install -m 755 "$tmp" "$BIN/$target" || { rm -f "$tmp"; die "Cannot write $BIN/$target" "Permissions?"; }
+  if ! install -m 755 "$tmp" "$stage"; then
+    rm -f "$tmp" "$stage"
+    die "Cannot write $BIN/$target" "Permissions?"
+  fi
+  if ! mv -f "$stage" "$BIN/$target"; then
+    rm -f "$tmp" "$stage"
+    die "Cannot write $BIN/$target" "Permissions?"
+  fi
   rm -f "$tmp"
   ok "$target → $BIN/$target"
 }
@@ -188,21 +241,18 @@ link_aliases() {
 }
 
 say "  ${BOLD}Installing${RST}"
-rm -f "$BIN/upopencode" "$BIN/upopencode-en" "$BIN/upopencode-ru" 2>/dev/null || true
 case "$WANT" in
   en) install_one en upopencode ;;
   ru) install_one ru upopencode ;;
   *)  install_one ru upopencode
       install_one en upopencode-en ;;
 esac
+# remove only stale names after the new files are safely in place
+rm -f "$BIN/upopencode-ru" 2>/dev/null || true
+[ "$WANT" = "both" ] || rm -f "$BIN/upopencode-en" 2>/dev/null || true
 link_aliases
 
 # ---------- sanity check ----------
-if [ "$TERMUX" = 1 ]; then
-  SHELL_BIN="/data/data/com.termux/files/usr/bin/bash"
-else
-  SHELL_BIN="$(command -v bash || true)"
-fi
 CHECK_FILES=("$BIN/upopencode")
 [ "$WANT" = "both" ] && CHECK_FILES+=("$BIN/upopencode-en")
 for f in "${CHECK_FILES[@]}"; do

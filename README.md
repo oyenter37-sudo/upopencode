@@ -67,7 +67,7 @@ Some Termux installers build OpenCode locally, compile `statx` shims and package
 | Source | official release tarball | cloned sources + local patches |
 | Integrity | SHA-256 from `SHA256SUMS` | depends on the build |
 | Update | atomic replace + automatic rollback | rebuild + `apt` |
-| Disk | ≈112 MiB, archive deleted right after unpack | hundreds of MiB of build files |
+| Disk | ≈400 MiB peak (≈256 MiB installed, archive deleted right after unpack) | hundreds of MiB of build files |
 | Languages | English + Русский | usually one |
 
 Local builds are a valid fallback when the official binary refuses to start on a
@@ -170,7 +170,8 @@ shebang for your platform and replaces itself atomically.
    version, whether the binary actually runs, and whether `opencode` is a v1.
 2. **Resolve the latest v2** — npm dist-tags → GitHub atom feed → GitHub API,
    with retries and a hard time budget.
-3. **Preflight** — check free disk space (peak ≈ 4.5 × asset + 30 MiB), offer
+3. **Preflight** — check free disk space (peak ≈ old binary + asset + extracted
+   binary, plus ~150 MiB on a fresh Termux where glibc is installed), offer
    `--clean` if it is tight.
 4. **Download** — verify `SHA256SUMS`, delete the archive immediately after
    extraction.
@@ -348,8 +349,10 @@ If `curl` works, just run the command again — brief DNS failures happen.
 <details>
 <summary><b>“Not enough space”</b></summary>
 
-An update peaks at roughly **4.5 × 112 MiB + 30 MiB ≈ 536 MiB** (new binary +
-old binary + extraction). Free some space or run:
+An update peaks at roughly **650 MiB** (the ~121 MiB archive, the ~256 MiB
+extracted binary and the previous ~256 MiB binary); a fresh install needs
+about **400 MiB**, or **~550 MiB** when glibc is installed at the same time.
+Free some space or run:
 
 ```sh
 upoc --clean

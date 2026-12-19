@@ -1,3 +1,24 @@
+# upopencode 1.5.2
+
+### Fixed
+- Clean Termux/Linux installs: `install.sh` now creates an explicit `--prefix`
+  directory, detects Termux without relying on glibc being present, and no
+  longer deletes an existing install before the new files are downloaded.
+- Temp directories fall back to the first writable location when `TMPDIR` is
+  unset or stale, and `/tmp` is absent on Termux.
+- Missing packages are installed non-interactively with `pkg`; on Termux
+  `glibc-repo` is added, `apt` is updated, and the glibc repository falls back
+  from the Cloudflare host to the direct mirror if needed.
+- Half-broken installs (missing/stale launcher or `VERSION`) are detected and
+  repaired by `--check` and by the updater.
+- New binary, `VERSION` and self-update are staged and replaced atomically;
+  failures roll back the previous binary. `opencode`/`opencode2` are verified
+  after the swap, without touching a foreign `oc` command.
+- GitHub API/atom parsing handles pretty-printed JSON and arbitrary release
+  versions; downloads and size checks retry over IPv4.
+- Disk preflight uses the actual old binary size and separate free-space
+  ceilings for temp and data directories; README estimates are updated.
+
 # upopencode 1.5.1
 
 ### Added
