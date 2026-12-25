@@ -56,9 +56,9 @@ assert_link "$BIN/upoc-en" "$BIN/upopencode-en"
 # ---------- version / help ----------
 say "--version and --help"
 v=$("$BIN/upopencode" --version)
-assert_contains "$v" "upopencode 1.5.3"
+assert_contains "$v" "upopencode 1.5.4"
 v=$("$BIN/upopencode-en" --version)
-assert_contains "$v" "upopencode-en 1.5.3"
+assert_contains "$v" "upopencode-en 1.5.4"
 h=$("$BIN/upopencode" --help)
 assert_contains "$h" "Использование:"
 assert_contains "$h" "--self-update"

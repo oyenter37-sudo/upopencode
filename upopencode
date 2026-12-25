@@ -8,7 +8,7 @@
 set -uo pipefail
 
 LANG_CODE="en"          # the generated Russian build carries "ru" here
-SELF_VERSION="1.5.3"
+SELF_VERSION="1.5.4"
 REPO="anomalyco/opencode"
 NPM_URL="https://registry.npmjs.org/@opencode%2Fcli/latest"
 NPM_DIST_TAGS="https://registry.npmjs.org/-/package/@opencode%2Fcli/dist-tags"
@@ -817,6 +817,23 @@ link_commands() {
   done
 }
 
+ensure_glibc_key() { # install the Termux automatic-builds signing key for the glibc repo
+  local key="$PREFIX/etc/apt/trusted.gpg.d/termux-glibc.gpg" tmp
+  [ -s "$key" ] && return 0
+  mkdir -p "${key%/*}" 2>/dev/null || return 1
+  tmp="$key.tmp.$$"
+  curl -fsSL --connect-timeout 10 --max-time 20 \
+    "https://raw.githubusercontent.com/termux/termux-packages/master/packages/termux-keyring/termux-autobuilds.gpg" \
+    -o "$tmp" 2>/dev/null \
+    || curl -4 -fsSL --connect-timeout 10 --max-time 20 \
+    "https://raw.githubusercontent.com/termux/termux-packages/master/packages/termux-keyring/termux-autobuilds.gpg" \
+    -o "$tmp" 2>/dev/null \
+    || { rm -f "$tmp"; return 1; }
+  [ -s "$tmp" ] || { rm -f "$tmp"; return 1; }
+  chmod 600 "$tmp" 2>/dev/null || true
+  mv -f "$tmp" "$key" 2>/dev/null || { rm -f "$tmp"; return 1; }
+}
+
 termux_install_packages() { # $1 = packages, $2 = 1 when glibc itself is missing
   local pkgs="$1" need_glibc="${2:-0}" glibc_list="$PREFIX/etc/apt/sources.list.d/glibc.list"
   command -v pkg >/dev/null 2>&1 || return 1
@@ -837,6 +854,8 @@ termux_install_packages() { # $1 = packages, $2 = 1 when glibc itself is missing
         printf '%s\n' '# deb https://packages.termux.dev/apt/termux-glibc/ glibc stable'
       } > "$glibc_list" 2>/dev/null || return 1
     fi
+    # the glibc repo is signed with the termux-autobuilds key; old mirrors may lack it
+    ensure_glibc_key || return 1
     if ! pkg update; then
       # glibc-repo activates the Cloudflare host and leaves the direct official
       # mirror commented out: switch to it once if apt update failed

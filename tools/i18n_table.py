@@ -392,7 +392,11 @@ PAIRS = [
     ("Если curl отвечает — просто запусти ещё раз (бывает кратковременный сбой).",
      "If curl works, just run it again (a brief glitch is possible)."),
 
-    # ---------- 1.5.3 fixes ----------
+    # ---------- 1.5.4 fixes ----------
+    ("# устанавливаем ключ подписи Termux automatic-builds для glibc-репозитория",
+     "# install the Termux automatic-builds signing key for the glibc repo"),
+    ("# glibc-репозиторий подписан ключом termux-autobuilds; в старых зеркалах его может не быть",
+     "# the glibc repo is signed with the termux-autobuilds key; old mirrors may lack it"),
     ("# glibc нет в termux-main: он лежит в отдельном репозитории, который подключает glibc-repo",
      "# glibc is not in termux-main: it lives in a separate repo registered by glibc-repo"),
     ("# Некоторые зеркала (например termux.net) не содержат glibc-repo: создаём его файл источников сами.",

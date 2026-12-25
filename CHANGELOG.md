@@ -1,3 +1,11 @@
+# upopencode 1.5.4
+
+### Fixed
+- The updater now installs the missing Termux automatic-builds GPG key
+  (`5A897D96E57CF20C`) into `trusted.gpg.d` before `pkg update`. Old mirrors
+  such as `termux.net` ship an outdated `termux-keyring`, which caused
+  `NO_PUBKEY` / `repository is not signed` errors for the glibc repository.
+
 # upopencode 1.5.3
 
 ### Fixed
